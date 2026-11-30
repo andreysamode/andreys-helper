@@ -41,7 +41,15 @@ struct RootView: View {
                 orchestratorPane
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: frameAlignment)
+        // `minWidth/minHeight: 0` keep this frame at the window's size even when
+        // the content is bigger. SwiftUI can draw a newly opened pane a pass
+        // before `PanelController` grows the window; without the zero minimums
+        // the frame would grow to the content and the hosting view would centre
+        // it, dropping a slice of the pane where the circle is. With them, the
+        // circle stays put on its pinned corner and the pane overflows away from
+        // it, clipped by the window until the window catches up.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity,
+               alignment: frameAlignment)
         .padding(8)
     }
 

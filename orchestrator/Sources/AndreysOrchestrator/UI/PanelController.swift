@@ -140,6 +140,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.appearance = NSAppearance(named: .aqua)
 
         let host = FirstMouseHostingView(rootView: RootView(model: model))
+        // The window's frame is `relayout()`'s alone. By default the hosting view
+        // pushes its content's min size onto the window, and AppKit honours that
+        // by growing the window from its top-left corner — measured on a hover:
+        // the panel went 61×61 → 369×78 at the OLD origin (the pane flashing out
+        // to the right of the circle) ~10ms before `relayout()` put it at its
+        // real frame.
+        host.sizingOptions = []
         host.frame = panel.contentView!.bounds
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
