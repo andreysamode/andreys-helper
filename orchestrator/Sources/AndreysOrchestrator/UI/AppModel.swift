@@ -15,6 +15,19 @@ public enum Stage: Equatable {
     case orchestrator  // state 3: orchestrator + session pane + circle
 }
 
+/// One Claude account's plan usage, as one header row.
+public struct AccountQuota: Identifiable, Equatable {
+    /// `AccountRef.key` — stable per account, so rows keep identity.
+    public let id: String
+    /// "" until known.
+    public let email: String
+    /// What to call the account when the email isn't known: "default" or the
+    /// account's short id.
+    public let fallbackName: String
+    /// nil until that account's first probe lands.
+    public let snapshot: QuotaSnapshot?
+}
+
 /// Observed on the main thread only; all producers marshal to main before
 /// mutating it, so it needs no actor isolation.
 public final class AppModel: ObservableObject {
@@ -26,8 +39,19 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var circleState = CircleState(category: .idle, count: 0, alertCount: 0)
     @Published public private(set) var pendingJobs: [Job] = []
     @Published public private(set) var alerts: [Alert] = []
-    /// Plan usage windows for the header bars; nil until the first probe lands.
-    @Published public private(set) var quota: QuotaSnapshot?
+    /// Plan usage per Claude account in use, in header-row order (default
+    /// first, then by email). Never empty: with no windows connected it is the
+    /// default account alone, which renders exactly as the single-account bars.
+    @Published public private(set) var quotas: [AccountQuota] = []
+    /// How many distinct accounts the connected windows use. At 2+ the header
+    /// stacks one row per account and each window title names its account.
+    public var accountsInUse: Int { quotas.count }
+    /// The accounts `quotas` is built from (`Aggregator.accountsInUse`).
+    public private(set) var quotaAccounts: [AccountRef] = [.default]
+    /// Latest snapshot per account key. Kept for accounts that drop out too, so
+    /// one that comes back (a window reconnecting) shows its last numbers — with
+    /// their honest age — instead of "usage …" until the next probe.
+    private var quotaSnapshots: [String: QuotaSnapshot] = [:]
 
     // Presentation control
     @Published public private(set) var hovering = false
@@ -79,6 +103,9 @@ public final class AppModel: ObservableObject {
     /// Ask for a fresh usage probe if the current snapshot is stale (wired by the
     /// app to `QuotaMonitor`; the monitor decides whether it's worth spawning).
     public var refreshQuotaIntent: () -> Void = {}
+    /// The set of accounts in use changed (wired by the app to
+    /// `QuotaFleet.sync`, which starts/stops the per-account probes).
+    public var quotaAccountsChanged: ([AccountRef]) -> Void = { _ in }
 
     /// The embedded orchestrator host (W5). Owns the tabbed `claude` PTYs and
     /// drives `hasRunningOrchestrator` so state-3 stays open while any tab runs.
@@ -109,6 +136,7 @@ public final class AppModel: ObservableObject {
     var revealTimeout: TimeInterval = 5
 
     public init() {
+        rebuildQuotas()
         orchestrator.onRunningChanged = { [weak self] running in
             self?.hasRunningOrchestrator = running
         }
@@ -145,6 +173,12 @@ public final class AppModel: ObservableObject {
         resolvePendingReveal()
         self.tree = overlayPendingReveal(on: rawTree)
         recomputeCircle()
+        let accounts = Aggregator.accountsInUse(windows: windows)
+        if accounts != quotaAccounts {
+            quotaAccounts = accounts
+            rebuildQuotas()
+            quotaAccountsChanged(accounts)
+        }
     }
 
     /// From the daemon: the current alert queue. Recomputes the circle and
@@ -166,9 +200,27 @@ public final class AppModel: ObservableObject {
         self.pendingJobs = jobs
     }
 
-    /// From the quota monitor: the header's usage windows.
-    public func applyQuota(_ snapshot: QuotaSnapshot) {
-        self.quota = snapshot
+    /// From the quota monitors: one account's usage windows.
+    public func applyQuota(_ snapshot: QuotaSnapshot, account key: String = AccountRef.defaultKey) {
+        quotaSnapshots[key] = snapshot
+        rebuildQuotas()
+    }
+
+    /// The email of the account `window` runs under — from any window on that
+    /// account, since one may know it before another. "" when nobody does.
+    public func accountEmail(for window: WindowNode) -> String {
+        let key = (window.account ?? .default).key
+        return quotas.first { $0.id == key }?.email ?? ""
+    }
+
+    private func rebuildQuotas() {
+        let next = quotaAccounts.map { account in
+            AccountQuota(
+                id: account.key, email: account.email,
+                fallbackName: account.id.isEmpty ? AccountRef.defaultKey : account.id,
+                snapshot: quotaSnapshots[account.key])
+        }
+        if next != quotas { quotas = next }
     }
 
     private func recomputeCircle() {

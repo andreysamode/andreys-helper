@@ -126,6 +126,20 @@ export interface SessionInfo {
   wf?: WorkflowRun;
 }
 
+/**
+ * The Claude account a window runs its sessions under (src/accounts.ts). Optional
+ * on the wire: an older extension omits it and the orchestrator treats the
+ * window as on the default account.
+ */
+export interface AccountRef {
+  /** "default" or the account's short id. */
+  id: string;
+  /** "" while unknown (e.g. signed out elsewhere). */
+  email: string;
+  /** The account's CLAUDE_CONFIG_DIR; null for the default account. */
+  configDir: string | null;
+}
+
 // --- §6.2 Extension → Broker messages ----------------------------------------
 
 /** Sent by the extension on connect to register the window (PLAN.md §6.2). */
@@ -156,6 +170,8 @@ export interface SnapshotMessage {
    * window's active tab its full active styling (PLAN.md §3).
    */
   focused: boolean;
+  /** This window's Claude account; drives the moon's per-account usage rows. */
+  account?: AccountRef;
 }
 
 /** Ack/result of a command routed to the extension (PLAN.md §6.2). */

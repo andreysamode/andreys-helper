@@ -345,6 +345,8 @@ public final class Broker {
 
         window.worktrees = snap.worktrees
         window.sessions = snap.sessions
+        // Absent on an extension older than the field: the default account.
+        window.account = snap.account
         // `focused` is absent on an extension older than the field; treat as
         // "not focused" rather than letting it disturb the current answer.
         let focused = snap.focused == true

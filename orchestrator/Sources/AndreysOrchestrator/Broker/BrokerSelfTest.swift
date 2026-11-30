@@ -60,12 +60,13 @@ final class MockExtensionClient {
     }
 
     func sendSnapshot(
-        worktrees: [WorktreeRef], sessions: [SessionInfo], focused: Bool = false
+        worktrees: [WorktreeRef], sessions: [SessionInfo], focused: Bool = false,
+        account: AccountRef? = nil
     ) {
         send(
             SnapshotMessage(
                 windowId: windowId, worktrees: worktrees, sessions: sessions,
-                focused: focused))
+                focused: focused, account: account))
     }
 
     private func receive() {
@@ -150,7 +151,8 @@ enum BrokerSelfTest {
             sessions: [session2("t1", "s1", "/tmp/core", .question)])
         clientB.sendSnapshot(
             worktrees: [WorktreeRef(path: "/tmp/ah", name: "ah", branch: "main", ahead: 0, behind: 0, isTrunk: true)],
-            sessions: [session2("t2", "s2", "/tmp/ah", .working)])
+            sessions: [session2("t2", "s2", "/tmp/ah", .working)],
+            account: AccountRef(id: "b1", email: "b@x.com", configDir: "/tmp/accounts/b1"))
         Thread.sleep(forTimeInterval: 0.5)
 
         var registry: [RegisteredWindow] = []
@@ -160,6 +162,12 @@ enum BrokerSelfTest {
         check("two authenticated clients registered (bad-token rejected)", registry.count == 2)
         let agg = Aggregator.aggregate(windows: registry, alertCount: 0)
         check("aggregation across windows → needs-input (question wins over working)", agg.category == .needsInput && agg.count == 1)
+        let accountTree = Aggregator.buildTree(windows: registry)
+        check("a snapshot's account reaches the window node (absent stays nil)",
+              accountTree.windows.first { $0.windowId == "winB" }?.account?.configDir == "/tmp/accounts/b1"
+                  && accountTree.windows.first { $0.windowId == "winA" }?.account == nil)
+        check("two windows on different accounts → two accounts in use",
+              Aggregator.accountsInUse(windows: registry).count == 2)
 
         // 1b) Upfront arbitration. The bug this guards: the broker used to latch
         //     the FIRST window to report `focused == true` and ignore every

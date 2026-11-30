@@ -7,8 +7,12 @@ import Foundation
 public enum Fixtures {
     /// A canned window → worktree → session tree spanning several statuses so §4
     /// precedence is exercised (a `question` session makes the circle show "?").
-    public static func windows() -> [RegisteredWindow] {
-        [
+    ///
+    /// `multiAccount` (`--fixtures-accounts`) puts the two windows on different
+    /// Claude accounts that share a local part, so the stacked per-account
+    /// header rows, their `@domain` disambiguation, and the title avatars show.
+    public static func windows(multiAccount: Bool = false) -> [RegisteredWindow] {
+        var windows = [
             RegisteredWindow(
                 windowId: "win-core",
                 host: .cursor,
@@ -32,6 +36,35 @@ public enum Fixtures {
                     SessionInfo(tabId: "t3", sessionId: "s3", cwd: "/Users/andrey/dev/andreys-helper", title: "orchestrator app", status: .done, seen: false, col: 1, active: true),
                     SessionInfo(tabId: "t4", sessionId: "s4", cwd: "/Users/andrey/dev/andreys-helper", title: "idle scratch", status: .idle, seen: false, col: 2, active: false),
                 ]),
+        ]
+        if multiAccount {
+            windows[0].account = accounts[0]
+            windows[1].account = accounts[1]
+        }
+        return windows
+    }
+
+    /// The two accounts `windows(multiAccount: true)` uses.
+    public static let accounts = [
+        AccountRef(id: "default", email: "andrey@aligned.team"),
+        AccountRef(
+            id: "a1b2c3", email: "andrey@gmail.com",
+            configDir: "/Users/andrey/.andreys-helper/accounts/a1b2c3"),
+    ]
+
+    /// Per-account usage for the multi-account fixture: the first account
+    /// fresh, the second 20 minutes old so its row shows the stale dimming.
+    public static func accountQuotas(now: Date = Date()) -> [(key: String, snapshot: QuotaSnapshot)] {
+        [
+            (accounts[0].key, quota(now: now)),
+            (accounts[1].key, QuotaSnapshot(
+                bars: [
+                    QuotaBar(id: "session", label: "cur", title: "Current session",
+                             percent: 92, resetsAt: now.addingTimeInterval(1800)),
+                    QuotaBar(id: "weekly_all", label: "all", title: "Current week (all models)",
+                             percent: 7, resetsAt: now.addingTimeInterval(6 * 86400)),
+                ],
+                fetchedAt: now.addingTimeInterval(-1200))),
         ]
     }
 

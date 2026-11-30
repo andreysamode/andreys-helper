@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { AccountService } from "../accounts";
 import { ClaudeStatusService } from "../claudeStatus";
 import { ScmInfoService } from "../scmInfo";
 import { openWorktreeClaudeTab } from "../claudeTab";
@@ -79,7 +80,8 @@ export function registerBrokerClient(
   context: vscode.ExtensionContext,
   scmInfo: ScmInfoService,
   claudeStatus: ClaudeStatusService,
-  repoNames: RepoNameStore
+  repoNames: RepoNameStore,
+  accounts: AccountService
 ): void {
   try {
     // The window's trunk path (repo root), from the latest SCM snapshot, falling
@@ -144,7 +146,7 @@ export function registerBrokerClient(
         // run itself moves — not on every read (see its `wfByTab`).
         ...(t.wf ? { wf: t.wf } : {}),
       }));
-      return { worktrees, sessions, focused: vscode.window.state.focused };
+      return { worktrees, sessions, focused: vscode.window.state.focused, account: accounts.current() };
     };
 
     // Client is created first so the command deps can trigger a snapshot via it.
@@ -197,6 +199,8 @@ export function registerBrokerClient(
       // A rename in the Source+ pane changes the label the orchestrator shows
       // for the row and, when it's the trunk row, for the window's heading.
       repoNames.onDidChange(() => client?.notifyChange()),
+      // Switching this window's Claude account moves it to another usage row.
+      accounts.onDidChange(() => client?.notifyChange({ immediate: true })),
       // Focus changes flip this window's `focused` flag, which drives the
       // orchestrator's "upfront" window styling (PLAN.md §3) — publish immediately
       // so the broker learns which window just came to the front. These fire

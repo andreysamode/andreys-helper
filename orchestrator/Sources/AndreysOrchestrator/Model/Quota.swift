@@ -67,13 +67,17 @@ enum QuotaProbe {
     /// Blocking work only happens on the caller-supplied worker queue.
     static func fetch(
         timeout: TimeInterval = 25,
+        configDir: String? = nil,
         on queue: DispatchQueue = .global(qos: .utility),
         completion: @escaping (Outcome) -> Void
     ) {
-        queue.async { completion(fetchSync(timeout: timeout)) }
+        queue.async { completion(fetchSync(timeout: timeout, configDir: configDir)) }
     }
 
-    static func fetchSync(timeout: TimeInterval = 25) -> Outcome {
+    /// `configDir` selects the Claude account: non-nil runs the CLI with
+    /// `CLAUDE_CONFIG_DIR` pointing at it, so the usage reported is that
+    /// account's plan. nil leaves the environment alone — the default account.
+    static func fetchSync(timeout: TimeInterval = 25, configDir: String? = nil) -> Outcome {
         try? FileManager.default.createDirectory(
             atPath: probeDir, withIntermediateDirectories: true)
 
@@ -93,7 +97,9 @@ enum QuotaProbe {
         process.executableURL = URL(fileURLWithPath: UserShell.shellPath)
         process.arguments = ["-lc", script]
         process.currentDirectoryURL = URL(fileURLWithPath: probeDir)
-        process.environment = UserShell.withResolvedPath()
+        var env = UserShell.withResolvedPath()
+        if let configDir { env["CLAUDE_CONFIG_DIR"] = configDir }
+        process.environment = env
 
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin
@@ -275,7 +281,7 @@ final class QuotaMonitor {
 
     /// The probe to run. A seam for `QuotaSelfTest`, which exercises the
     /// disable/retry policy below without spawning a CLI.
-    var fetch: () -> QuotaProbe.Outcome = { QuotaProbe.fetchSync() }
+    var fetch: () -> QuotaProbe.Outcome
 
     private let interval: TimeInterval
     private let queue = DispatchQueue(label: "quota-monitor", qos: .utility)
@@ -296,8 +302,11 @@ final class QuotaMonitor {
     /// probes queued ahead of it.
     var isDisabled: Bool { queue.sync { disabled } }
 
-    init(interval: TimeInterval = 300) {
+    /// `configDir` picks the account probed (nil = the default account); see
+    /// `QuotaProbe.fetchSync`.
+    init(interval: TimeInterval = 300, configDir: String? = nil) {
         self.interval = interval
+        self.fetch = { QuotaProbe.fetchSync(configDir: configDir) }
     }
 
     func start() {
@@ -351,5 +360,45 @@ final class QuotaMonitor {
             notApplicableStreak = 0
             NSLog("AndreysOrchestrator: quota probe failed: \(reason)")
         }
+    }
+}
+
+/// One `QuotaMonitor` per Claude account in use, so each account keeps its own
+/// timer, staleness and disable/retry state — one account having no plan limits
+/// (an API-key install) must not stop polling for another.
+///
+/// Main-thread only: `sync` is driven from broker updates on main, and every
+/// monitor already calls back on main.
+final class QuotaFleet {
+    /// A fresh snapshot for the account under `key` (`AccountRef.key`).
+    var onSnapshot: ((_ key: String, QuotaSnapshot) -> Void)?
+
+    /// Builds the monitor for a newly seen account. A seam for `QuotaSelfTest`.
+    var makeMonitor: (AccountRef) -> QuotaMonitor = { QuotaMonitor(configDir: $0.configDir) }
+
+    private(set) var monitors: [String: QuotaMonitor] = [:]
+
+    /// Bring the monitor set in line with the accounts in use: start one for each
+    /// new account, stop and drop the ones no window uses any more. Accounts that
+    /// stay keep their monitor untouched, so calling this on every broker
+    /// update costs nothing and never re-probes.
+    func sync(_ accounts: [AccountRef]) {
+        let wanted = Set(accounts.map(\.key))
+        for (key, monitor) in monitors where !wanted.contains(key) {
+            monitor.stop()
+            monitors[key] = nil
+        }
+        for account in accounts where monitors[account.key] == nil {
+            let key = account.key
+            let monitor = makeMonitor(account)
+            monitor.onSnapshot = { [weak self] snapshot in self?.onSnapshot?(key, snapshot) }
+            monitors[key] = monitor
+            monitor.start()
+        }
+    }
+
+    /// `QuotaMonitor.refreshIfStale` on every account's monitor.
+    func refreshIfStale(_ maxAge: TimeInterval) {
+        for monitor in monitors.values { monitor.refreshIfStale(maxAge) }
     }
 }

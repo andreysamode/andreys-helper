@@ -9,6 +9,7 @@
 // Flags:
 //   --selftest   run the W3 + W4 self-tests, print PASS/FAIL, exit (no GUI).
 //   --fixtures   show the UI with canned data; no broker/daemon networking.
+//   --fixtures-accounts   same, with the two windows on different Claude accounts.
 
 import AppKit
 
@@ -16,17 +17,19 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let useFixtures: Bool
+    private let multiAccountFixtures: Bool
     private var model: AppModel!
     private var panelController: PanelController!
     private let settingsController = SettingsWindowController()
     private var broker: Broker?
     private var daemon: Daemon?
-    private var quotaMonitor: QuotaMonitor?
+    private var quotaFleet: QuotaFleet?
     private var configWatcher: ConfigWatcher?
     private var latestWindows: [RegisteredWindow] = []
 
-    init(useFixtures: Bool) {
-        self.useFixtures = useFixtures
+    init(useFixtures: Bool, multiAccountFixtures: Bool = false) {
+        self.useFixtures = useFixtures || multiAccountFixtures
+        self.multiAccountFixtures = multiAccountFixtures
         super.init()
     }
 
@@ -88,11 +91,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Mark one window upfront so the fixtures exercise all three tab states:
         // win-core's active tab renders "upfront" (state 3), win-ah's active tab
         // renders "window-active" (state 2), the rest are inactive (state 1).
+        let windows = Fixtures.windows(multiAccount: multiAccountFixtures)
         model.applyBroker(
-            tree: Aggregator.buildTree(windows: Fixtures.windows(), upfront: "win-core"),
-            windows: Fixtures.windows())
+            tree: Aggregator.buildTree(windows: windows, upfront: "win-core"),
+            windows: windows)
         model.applyPending(Fixtures.pendingJobs())
-        model.applyQuota(Fixtures.quota())
+        if multiAccountFixtures {
+            for (key, snapshot) in Fixtures.accountQuotas() { model.applyQuota(snapshot, account: key) }
+        } else {
+            model.applyQuota(Fixtures.quota())
+        }
     }
 
     // MARK: Live wiring (§8 integration)
@@ -104,14 +112,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.broker = broker
         self.daemon = daemon
 
-        // Plan usage → the session-pane header bars. Independent of the broker and
-        // daemon: it asks the `claude` CLI directly (see Model/Quota.swift).
-        let quotaMonitor = QuotaMonitor()
-        self.quotaMonitor = quotaMonitor
-        quotaMonitor.onSnapshot = { [weak self] snapshot in
-            self?.model.applyQuota(snapshot)
+        // Plan usage → the session-pane header bars, one probe per Claude account
+        // the connected windows use. It asks the `claude` CLI directly (see
+        // Model/Quota.swift); the broker only decides WHICH accounts, through
+        // the model's `quotaAccounts`.
+        let quotaFleet = QuotaFleet()
+        self.quotaFleet = quotaFleet
+        quotaFleet.onSnapshot = { [weak self] key, snapshot in
+            self?.model.applyQuota(snapshot, account: key)
         }
-        model.refreshQuotaIntent = { [weak quotaMonitor] in quotaMonitor?.refreshIfStale(60) }
+        model.refreshQuotaIntent = { [weak quotaFleet] in quotaFleet?.refreshIfStale(60) }
+        model.quotaAccountsChanged = { [weak quotaFleet] accounts in quotaFleet?.sync(accounts) }
 
         // Broker → UI (in-process, direct Swift — PLAN.md §6.2).
         broker.onStateChange = { [weak self] tree, windows in
@@ -193,7 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("AndreysOrchestrator: broker failed to start: \(error)")
         }
         daemon.start()
-        quotaMonitor.start()
+        // No window has connected yet, so this is the default account alone;
+        // broker updates re-sync it as windows report their accounts.
+        quotaFleet.sync(model.quotaAccounts)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -368,7 +381,9 @@ enum OrchestratorMain {
             exit(ok ? 0 : 1)
         }
 
-        let delegate = AppDelegate(useFixtures: args.contains("--fixtures"))
+        let delegate = AppDelegate(
+            useFixtures: args.contains("--fixtures"),
+            multiAccountFixtures: args.contains("--fixtures-accounts"))
         OrchestratorMain.delegate = delegate
 
         let app = NSApplication.shared

@@ -26,8 +26,27 @@ BUILD_DIR="$ORCHESTRATOR_DIR/build"
 APP="$BUILD_DIR/$APP_NAME.app"
 
 echo "==> Building release binary (swift build -c release)"
-( cd "$ORCHESTRATOR_DIR" && swift build -c release )
-BIN_PATH="$(cd "$ORCHESTRATOR_DIR" && swift build -c release --show-bin-path)"
+# Command Line Tools without Xcode have no Metal compiler, and the default build
+# system insists on compiling SwiftTerm's .metal shader. The native build system
+# skips it, but needs an SDK whose SwiftUI macros the CLT toolchain can expand —
+# not always the newest one — so try installed SDKs newest-first.
+SWIFT_FLAGS=""
+if xcrun -f metal >/dev/null 2>&1; then
+  ( cd "$ORCHESTRATOR_DIR" && swift build -c release )
+else
+  SWIFT_FLAGS="--build-system native"
+  BUILT_SDK=""
+  for sdk in $(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV); do
+    echo "    no 'metal' — native build against $(basename "$sdk")"
+    if ( cd "$ORCHESTRATOR_DIR" && SDKROOT="$sdk" swift build -c release $SWIFT_FLAGS ); then
+      BUILT_SDK="$sdk"
+      break
+    fi
+  done
+  [ -n "$BUILT_SDK" ] || { echo "ERROR: no installed SDK builds without 'metal' — install Xcode" >&2; exit 1; }
+  export SDKROOT="$BUILT_SDK"
+fi
+BIN_PATH="$(cd "$ORCHESTRATOR_DIR" && swift build -c release $SWIFT_FLAGS --show-bin-path)"
 EXE="$BIN_PATH/$APP_NAME"
 [ -x "$EXE" ] || { echo "ERROR: release binary not found at $EXE" >&2; exit 1; }
 

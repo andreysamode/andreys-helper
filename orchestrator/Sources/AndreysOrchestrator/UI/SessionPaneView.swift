@@ -29,7 +29,7 @@ struct SessionPaneView: View {
                 }
                 .buttonStyle(.plain)
                 .help(orchestratorOpen ? "Hide orchestrator" : "Open orchestrator")
-                QuotaBarsView(snapshot: model.quota)
+                QuotaBarsView(accounts: model.quotas)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -133,11 +133,26 @@ extension View {
 private struct WindowSection: View {
     let window: WindowNode
     @ObservedObject var model: AppModel
+    /// Whether the account avatar's callout is up; lifts the title row above
+    /// the session rows it hangs over.
+    @State private var avatarHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(window.title)
-                .font(.system(size: 13, weight: .bold))
+            if model.accountsInUse > 1 {
+                // Several accounts in play: name this window's on its title line.
+                HStack(spacing: 6) {
+                    Text(window.title)
+                        .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    AccountAvatar(email: model.accountEmail(for: window), hovered: $avatarHovered)
+                }
+                .zIndex(avatarHovered ? 1 : 0)
+            } else {
+                Text(window.title)
+                    .font(.system(size: 13, weight: .bold))
+            }
             ForEach(window.worktrees) { wt in
                 VStack(alignment: .leading, spacing: 4) {
                     WorktreeHeader(wt: wt)
@@ -152,6 +167,49 @@ private struct WindowSection: View {
                 .padding(.leading, 6)
             }
         }
+    }
+}
+
+/// Which Claude account a window runs under: a small grey disc with the email's
+/// initial, the full email on hover. Shown only while 2+ accounts are in use.
+///
+/// The hover reveal is drawn here rather than left to `.help()` — the panel
+/// never activates, so AppKit tooltips don't appear (see QuotaBars.swift).
+private struct AccountAvatar: View {
+    let email: String
+    @Binding var hovered: Bool
+
+    static let size: CGFloat = 13
+
+    private var initial: String {
+        email.first.map { String($0).uppercased() } ?? "?"
+    }
+
+    var body: some View {
+        Circle()
+            .fill(Color.secondary.opacity(0.55))
+            .frame(width: Self.size, height: Self.size)
+            .overlay(
+                Text(initial)
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundColor(.white))
+            .contentShape(Circle())
+            .onHover { hovered = $0 }
+            .help(email.isEmpty ? "Account not known yet" : email)
+            // Overlaid, so it never moves the title row; trailing-anchored, so
+            // it grows leftward into the pane instead of off its right edge.
+            .overlay(alignment: .topTrailing) {
+                if hovered {
+                    Text(email.isEmpty ? "account not known yet" : email)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .calloutBox()
+                        .offset(y: Self.size + 4)
+                        .allowsHitTesting(false) // must not steal the hover it reports
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: hovered)
     }
 }
 

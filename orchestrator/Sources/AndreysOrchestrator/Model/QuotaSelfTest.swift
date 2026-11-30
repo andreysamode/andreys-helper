@@ -99,6 +99,98 @@ enum QuotaSelfTest {
               drive([.notApplicable, .notApplicable, .failed("blip"),
                      .notApplicable, .notApplicable]) == false)
 
+        // --- Per-account usage ---
+
+        // Wire: `account` is optional on `snapshot`; absent = older extension.
+        func decodeSnapshot(_ json: String) -> SnapshotMessage? {
+            try? JSONDecoder().decode(SnapshotMessage.self, from: Data(json.utf8))
+        }
+        let base = #""v":1,"type":"snapshot","windowId":"w1","worktrees":[],"sessions":[],"focused":true"#
+        let legacy = decodeSnapshot("{\(base)}")
+        check("snapshot without account decodes (account nil)",
+              legacy != nil && legacy?.account == nil)
+        let named = decodeSnapshot(#"{"# + base
+            + #","account":{"id":"a1b2","email":"me@x.com","configDir":"/Users/me/.andreys-helper/accounts/a1b2"}}"#)
+        check("snapshot with account decodes",
+              named?.account == AccountRef(id: "a1b2", email: "me@x.com",
+                                           configDir: "/Users/me/.andreys-helper/accounts/a1b2"))
+        let defaulted = decodeSnapshot(#"{"# + base
+            + #","account":{"id":"default","email":"","configDir":null}}"#)
+        check("configDir null decodes as the default account's key",
+              defaulted?.account?.configDir == nil
+                  && defaulted?.account?.key == AccountRef.defaultKey)
+
+        // Header row labels.
+        check("labels are the email's local part",
+              AccountLabel.labels(for: [("andrey@aligned.team", "default"), ("sam@gmail.com", "a1")])
+                  == ["andrey", "sam"])
+        check("shared local part → shortest distinguishing domain prefix",
+              AccountLabel.labels(for: [("andrey@aligned.team", "default"), ("andrey@gmail.com", "a1")])
+                  == ["andrey@a", "andrey@g"])
+        check("domain prefix grows until it distinguishes",
+              AccountLabel.labels(for: [("andrey@aligned.team", "default"), ("andrey@alpha.io", "a1"),
+                                        ("bo@x.com", "b2")])
+                  == ["andrey@ali", "andrey@alp", "bo"])
+        check("unknown email falls back to the account name",
+              AccountLabel.labels(for: [("", "default"), ("andrey@gmail.com", "a1")])
+                  == ["default", "andrey"])
+
+        // Probe set = distinct accounts in use.
+        let repo = RepoRef(name: "r", trunkPath: "/r")
+        func window(_ id: String, _ account: AccountRef?) -> RegisteredWindow {
+            RegisteredWindow(windowId: id, host: .cursor, repo: repo, account: account)
+        }
+        let work = AccountRef(id: "w1", email: "andrey@work.com", configDir: "/acc/w1")
+        let home = AccountRef(id: "h1", email: "andrey@home.com", configDir: "/acc/h1")
+        let namedDefault = AccountRef(id: "default", email: "zed@default.com")
+        check("no windows → the default account alone",
+              Aggregator.accountsInUse(windows: []) == [.default])
+        check("an old extension (no account) is the default account",
+              Aggregator.accountsInUse(windows: [window("a", nil)]).map(\.key) == [AccountRef.defaultKey])
+        check("one non-default account → only that one is probed",
+              Aggregator.accountsInUse(windows: [window("a", work), window("b", work)]) == [work])
+        check("distinct accounts, default first then by email",
+              Aggregator.accountsInUse(windows: [window("a", work), window("b", nil),
+                                                 window("c", home), window("d", work)]).map(\.key)
+                  == [AccountRef.defaultKey, "/acc/h1", "/acc/w1"])
+        check("an email any window knows is used for the account",
+              Aggregator.accountsInUse(windows: [window("a", nil), window("b", namedDefault)])
+                  == [namedDefault])
+
+        // The model: one header row per account, emails resolved per window.
+        let model = AppModel()
+        var synced: [[AccountRef]] = []
+        model.quotaAccountsChanged = { synced.append($0) }
+        check("model starts on the default account alone", model.accountsInUse == 1)
+        let windows = [window("a", nil), window("b", work)]
+        model.applyBroker(tree: Aggregator.buildTree(windows: windows), windows: windows)
+        check("two accounts in use → two header rows", model.accountsInUse == 2)
+        check("account change reaches the probe fleet once", synced.map { $0.map(\.key) } == [[AccountRef.defaultKey, "/acc/w1"]])
+        model.applyBroker(tree: Aggregator.buildTree(windows: windows), windows: windows)
+        check("an unchanged account set does not re-sync", synced.count == 1)
+        model.applyQuota(sampleSnapshot, account: "/acc/w1")
+        check("a snapshot lands on its own account's row",
+              model.quotas.map { $0.snapshot != nil } == [false, true])
+        check("window title resolves its account's email",
+              model.tree.windows.map(model.accountEmail(for:)) == ["", "andrey@work.com"])
+
+        // The fleet: one monitor per account, dropped when no window uses it.
+        let fleet = QuotaFleet()
+        fleet.makeMonitor = { _ in
+            let m = QuotaMonitor(interval: 3600)
+            m.fetch = { .failed("selftest stub") }
+            return m
+        }
+        fleet.sync([.default])
+        let defaultMonitor = fleet.monitors[AccountRef.defaultKey]
+        fleet.sync([.default, work])
+        check("fleet adds a monitor per new account",
+              Set(fleet.monitors.keys) == [AccountRef.defaultKey, "/acc/w1"])
+        check("fleet keeps an existing account's monitor",
+              fleet.monitors[AccountRef.defaultKey] === defaultMonitor)
+        fleet.sync([work])
+        check("fleet drops accounts no window uses", Array(fleet.monitors.keys) == ["/acc/w1"])
+
         // Live probe — informational.
         print("  --- live probe (informational) ---")
         let started = Date()

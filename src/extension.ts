@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { registerClaudePanes } from "./claudePanes";
+import { AccountService } from "./accounts";
 import { toast } from "./notify";
 import { openWorktreeClaudeTab } from "./claudeTab";
 import { registerClaudePatch } from "./patchClaude";
@@ -47,6 +48,13 @@ function phIcon(name: string): { light: vscode.Uri; dark: vscode.Uri } {
 
 export function activate(context: vscode.ExtensionContext): void {
   extensionUri = context.extensionUri;
+  // FIRST: this window's Claude account is applied by setting CLAUDE_CONFIG_DIR
+  // on the extension host's env, which must happen before any Claude CLI is
+  // spawned here — including the panes registerClaudePanes opens at startup.
+  const claudeStatus = new ClaudeStatusService();
+  context.subscriptions.push(claudeStatus);
+  const accounts = new AccountService(claudeStatus);
+  context.subscriptions.push(accounts);
   registerClaudePanes(context);
 
   context.subscriptions.push(
@@ -84,20 +92,18 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(scmInfo);
   // Claude tab status/attribution: reads what the patched Claude bundle publishes
   // onto the shared extension-host global; drives the per-branch tab list.
-  const claudeStatus = new ClaudeStatusService();
-  context.subscriptions.push(claudeStatus);
   claudeStatus.start();
   // Custom worktree-row names, shared by the pane that sets them and the broker
   // snapshot that publishes them to the orchestrator.
   const repoNames = new RepoNameStore(context.workspaceState);
   context.subscriptions.push(repoNames);
-  registerScmMirrorView(context, scmInfo, claudeStatus, repoNames);
+  registerScmMirrorView(context, scmInfo, claudeStatus, repoNames, accounts);
   // Keep Your Marbles: the Kanban board (launched from the SCM+ title bar).
   registerKym(context, claudeStatus);
   // AndreysOrchestrator broker client: publishes snapshots + executes dispatched
   // commands over a localhost WS (PLAN.md §5, §8 W1). Silent no-op when the
   // broker is down; never disrupts the editor (§9.4).
-  registerBrokerClient(context, scmInfo, claudeStatus, repoNames);
+  registerBrokerClient(context, scmInfo, claudeStatus, repoNames, accounts);
   // The orchestrator app itself ships inside this extension; the leftmost Source+
   // title-bar button launches/quits it (filled circle = running).
   registerOrchestratorApp(context);

@@ -5,6 +5,7 @@ import { getGitApi, realPath, runGit, runGh, NON_INTERACTIVE_GIT } from "./git";
 import { toast, formatGitError, formatGitResult } from "./notify";
 import { openWorktreeClaudeTab } from "./claudeTab";
 import { midGitOperation, readRebaseState, RebaseState } from "./rebaseState";
+import { AccountService } from "./accounts";
 import { ClaudeStatusService } from "./claudeStatus";
 import { ScmInfoService } from "./scmInfo";
 import { PHOSPHOR_JSON } from "./phosphorIcons";
@@ -276,7 +277,8 @@ class ScmWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposabl
   constructor(
     private readonly info: ScmInfoService,
     private readonly status: ClaudeStatusService,
-    private readonly repoNames: RepoNameStore
+    private readonly repoNames: RepoNameStore,
+    private readonly accounts: AccountService
   ) {}
 
   private isLight(): boolean {
@@ -292,6 +294,8 @@ class ScmWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposabl
     // so repaint when it signals (working→done, a new question, a rename).
     this.disposables.push(this.status.onDidChange(() => this.post()));
     this.disposables.push(vscode.window.onDidChangeActiveColorTheme(() => this.post()));
+    // Keeps an open account menu live (sign-in pending → done, account removed).
+    this.disposables.push(this.accounts.onDidChange(() => this.postAccounts("accounts")));
     // Opening/closing an editor tab changes the live Claude-tab list but need not
     // touch git or session status, so repaint directly on tab-group changes — else
     // a quickly-closed tab lingers as a dead row until some other event fires.
@@ -372,6 +376,37 @@ class ScmWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposabl
    *  icon/tooltip between List and Tree. */
   setViewMode(mode: "tree" | "list"): void {
     this.view?.webview.postMessage({ type: "setViewMode", mode });
+  }
+
+  /** Title-bar gear: open the account menu (A1) at the pane's top-right. */
+  openAccountMenu(): void {
+    this.postAccounts("openAccountMenu");
+  }
+
+  private postAccounts(type: "accounts" | "openAccountMenu"): void {
+    this.view?.webview.postMessage({
+      type,
+      accounts: this.accounts.list().map(({ id, email }) => ({ id, email })),
+      current: this.accounts.current().id,
+      signingIn: this.accounts.signingIn,
+    });
+  }
+
+  private accountAction(m: { action: string; id?: string }): Promise<void> | void {
+    switch (m.action) {
+      case "use":
+        return m.id ? this.accounts.use(m.id) : undefined;
+      case "signIn":
+        return this.accounts.signIn();
+      case "cancelSignIn":
+        return this.accounts.cancelSignIn();
+      case "signOut":
+        return this.accounts.signOut();
+      case "remove":
+        return m.id ? this.accounts.remove(m.id) : undefined;
+      case "settings":
+        return void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:andrey.andreys-helper");
+    }
   }
 
   private trackRepo(repo: any): void {
@@ -922,6 +957,8 @@ class ScmWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposabl
       case "viewMode":
         void vscode.commands.executeCommand("setContext", "andreysHelper.scmViewMode", m.mode);
         return;
+      case "account":
+        return this.accountAction(m);
     }
   }
 
@@ -2645,6 +2682,7 @@ class ScmWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposabl
   .menu .mi.pending { opacity: .55; cursor: default; }
   .menu .mi.pending:hover { background: none; color: inherit; }
   .menu .mi.pending .micon.codicon { animation: ah-spin 1s linear infinite; }
+  .menu .mhdr { padding: 4px 12px 2px; font-size: 11px; opacity: .6; white-space: nowrap; cursor: default; }
   .menu .sep { height: 1px; background: var(--vscode-menu-separatorBackground, var(--vscode-panel-border)); margin: 4px 0; }
   .menu .mi .micon { flex: none; width: 16px; height: 16px; opacity: .85; display: inline-flex; align-items: center; justify-content: center; }
   .menu .mi .micon svg { width: 16px; height: 16px; display: block; }
@@ -2743,7 +2781,7 @@ function scheduleClose(){ cancelClose(); closeTimer=setTimeout(closeMenu, 260); 
 function closeMenu(){ cancelClose(); document.getElementById('menu').innerHTML=''; menuBoxes=[]; menuOwner=null; menuRegen=null; }
 // A lightweight structural signature so refreshMenu only rebuilds when items
 // actually changed (e.g. the PR item appearing/swapping), not on every state tick.
-function menuSig(items){ return items.map(it=>it.sep?'-':((it.label||'')+(it.pending?'*':'')+(it.trail?'^':'')+(it.sub?'>':''))).join('|'); }
+function menuSig(items){ return items.map(it=>it.sep?'-':((it.header||'')+(it.label||'')+'#'+(it.icon||'')+(it.pending?'*':'')+(it.trail?'^':'')+(it.sub?'>':''))).join('|'); }
 function toggleMenu(owner, x, y, items){ if(menuOwner===owner){ closeMenu(); return; } closeMenu(); const fn=(typeof items==='function')?items:()=>items; const built=fn(); menuRegen={x,y,fn,sig:menuSig(built)}; openMenu(x,y,built); menuOwner=owner; }
 // Rebuild the top-level box from its generator if its contents changed. Skipped
 // while a submenu is open (menuBoxes.length>1) so it never disrupts a nested
@@ -2785,6 +2823,8 @@ function buildBox(items, depth){
   box.onmouseenter=cancelClose; box.onmouseleave=scheduleClose; // close on mouseout (grace period bridges submenu gap)
   for(const it of items){
     if(it.sep){ const s=document.createElement('div'); s.className='sep'; box.appendChild(s); continue; }
+    // Non-interactive section caption (account menu: "Claude account · this window").
+    if(it.header){ const h=document.createElement('div'); h.className='mhdr'; h.textContent=it.header; h.onclick=(e)=>e.stopPropagation(); box.appendChild(h); continue; }
     // Pending placeholder (e.g. a PR link still being looked up): dimmed, spinning
     // icon, non-interactive. Swallows the click so it doesn't dismiss the menu.
     if(it.pending){
@@ -2821,6 +2861,33 @@ function buildBox(items, depth){
   return box;
 }
 function openMenu(x, y, items){ document.getElementById('menu').innerHTML=''; menuBoxes=[]; placeBox(buildBox(items,0), x, y); }
+
+// Title-bar gear (A1): which Claude account THIS window runs under, sign in /
+// out, then the extension settings. State comes from the extension (accounts.ts);
+// 'accounts' pushes keep it live while the menu is open.
+let acct=null;
+function acctSend(action, id){ send({type:'account', action, id}); }
+function accountMenuItems(){
+  if(!acct) return [];
+  const items=[{header:'Claude account \u00b7 this window'}];
+  for(const a of acct.accounts){
+    items.push({ label:a.email||'(signed out)', icon:a.id===acct.current?'check':'', kb:a.id==='default'?'default':'', run:()=>acctSend('use', a.id) });
+  }
+  items.push({sep:true});
+  if(acct.signingIn){
+    items.push({pending:true, label:'Finish signing in in your browser\u2026'});
+    items.push({label:'Cancel sign-in', icon:'x', run:()=>acctSend('cancelSignIn')});
+  } else {
+    items.push({label:'Sign in to another account\u2026', icon:'plus', run:()=>acctSend('signIn')});
+  }
+  const cur=acct.accounts.find(a=>a.id===acct.current);
+  if(acct.current!=='default') items.push({label:'Sign out of '+((cur&&cur.email)||'this account'), icon:'sign-out', run:()=>acctSend('signOut')});
+  const extra=acct.accounts.filter(a=>a.id!=='default');
+  if(extra.length) items.push({label:'Remove account', icon:'trash', danger:true, sub:extra.map(a=>({label:a.email||'(signed out)', icon:'trash', danger:true, run:()=>acctSend('remove', a.id)}))});
+  items.push({sep:true});
+  items.push({label:'Extension settings\u2026', icon:'gear-six', run:()=>acctSend('settings')});
+  return items;
+}
 
 function overflowItems(r){
   return [
@@ -3997,6 +4064,9 @@ window.addEventListener('message', e=>{
   else if(m.type==='setmsg'){ const spark=document.getElementById('spark-'+cssId(m.root)); if(spark) spark.classList.remove('spin'); const ta=document.getElementById('ta-'+cssId(m.root)); if(ta && typeof m.message==='string' && (m.force || m.message.length)){ ta.value=m.message; drafts[m.root]=m.message; persist(); autosize(ta); } }
   // Title-bar view-mode toggle: adopt the requested mode, repaint, and echo it
   // back so the extension's context key swaps the toggle button's icon/tooltip.
+  else if(m.type==='accounts'){ acct=m; refreshMenu(); }
+  // vw() clamps the box flush to the right edge, under the gear.
+  else if(m.type==='openAccountMenu'){ acct=m; toggleMenu('__acct', vw(), 0, accountMenuItems); }
   else if(m.type==='setViewMode'){ if(m.mode!==viewMode){ viewMode=m.mode; persist(); render(); } send({type:'viewMode', mode:viewMode}); }
 });
 send({type:'refresh'});
@@ -4014,9 +4084,10 @@ export function registerScmMirrorView(
   context: vscode.ExtensionContext,
   info: ScmInfoService,
   status: ClaudeStatusService,
-  repoNames: RepoNameStore
+  repoNames: RepoNameStore,
+  accounts: AccountService
 ): void {
-  const provider = new ScmWebviewProvider(info, status, repoNames);
+  const provider = new ScmWebviewProvider(info, status, repoNames, accounts);
   context.subscriptions.push(
     provider,
     vscode.window.registerWebviewViewProvider("andreysHelper.scm", provider, {
@@ -4028,9 +4099,7 @@ export function registerScmMirrorView(
     vscode.commands.registerCommand("andreysHelper.scm.refresh", () => provider.refresh()),
     vscode.commands.registerCommand("andreysHelper.scm.viewAsList", () => provider.setViewMode("list")),
     vscode.commands.registerCommand("andreysHelper.scm.viewAsTree", () => provider.setViewMode("tree")),
-    vscode.commands.registerCommand("andreysHelper.scm.openSettings", () =>
-      vscode.commands.executeCommand("workbench.action.openSettings", "@ext:andrey.andreys-helper")
-    )
+    vscode.commands.registerCommand("andreysHelper.scm.openSettings", () => provider.openAccountMenu())
   );
   void provider.start();
 }

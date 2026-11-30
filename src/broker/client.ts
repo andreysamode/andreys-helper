@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import WebSocket from "ws";
 import {
+  AccountRef,
   CommandMessage,
   HelloMessage,
   Host,
@@ -46,6 +47,7 @@ export interface SnapshotPayload {
   sessions: SessionInfo[];
   /** Whether this window is frontmost/focused (`vscode.window.state.focused`). */
   focused: boolean;
+  account?: AccountRef;
 }
 
 /** Everything the pure client needs from the editor, injected by `register.ts`. */
@@ -305,6 +307,7 @@ export class BrokerClient {
       worktrees: payload.worktrees,
       sessions: payload.sessions,
       focused: payload.focused,
+      ...(payload.account ? { account: payload.account } : {}),
     };
     this.send(snapshot);
   }

@@ -97,6 +97,37 @@ public struct WorktreeRef: Codable, Sendable {
     }
 }
 
+/// The Claude account a window runs its sessions under, as published in a
+/// `snapshot`. Each window (one repo) may use a different account; the pane
+/// shows plan usage per account and, when several are in use, which window uses
+/// which. Optional on the snapshot, so an extension that predates it still
+/// decodes — and is treated as the default account.
+public struct AccountRef: Codable, Sendable, Equatable, Hashable {
+    /// "default", or the short id of an extra account.
+    public var id: String
+    /// Account email; "" until the extension knows it.
+    public var email: String
+    /// `CLAUDE_CONFIG_DIR` the account's sessions run with; nil (JSON `null`)
+    /// for the default account, i.e. `~/.claude` with no env override.
+    public var configDir: String?
+
+    public init(id: String, email: String, configDir: String? = nil) {
+        self.id = id
+        self.email = email
+        self.configDir = configDir
+    }
+
+    /// The account an older extension (no `account` key) is running under.
+    public static let `default` = AccountRef(id: "default", email: "")
+
+    /// Identity for "same account": the config dir decides which credentials a
+    /// session uses, so two windows with the same dir share one plan.
+    public var key: String { configDir ?? AccountRef.defaultKey }
+    /// `key` of the default account. Never collides with a real config dir,
+    /// which is always an absolute path.
+    public static let defaultKey = "default"
+}
+
 /// One live Claude session in a window, as published in a `snapshot`. Mirrors
 /// the surfaced subset of `ClaudeTab` in `src/claudeStatus.ts` (PLAN.md §6.2).
 public struct SessionInfo: Codable, Sendable {
@@ -180,10 +211,13 @@ public struct SnapshotMessage: Codable, Sendable {
     /// (treated as `false`); the broker picks the last window reporting `true`
     /// as the "upfront" window for session-pane styling (PLAN.md §3).
     public var focused: Bool?
+    /// The Claude account this window's sessions run under. Absent from an
+    /// extension older than the field, which means the default account.
+    public var account: AccountRef?
 
     public init(
         windowId: WindowId, worktrees: [WorktreeRef], sessions: [SessionInfo],
-        focused: Bool = false
+        focused: Bool = false, account: AccountRef? = nil
     ) {
         self.v = protocolVersion
         self.type = .snapshot
@@ -191,6 +225,7 @@ public struct SnapshotMessage: Codable, Sendable {
         self.worktrees = worktrees
         self.sessions = sessions
         self.focused = focused
+        self.account = account
     }
 }
 

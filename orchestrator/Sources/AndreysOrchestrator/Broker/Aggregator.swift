@@ -18,11 +18,14 @@ public struct RegisteredWindow: Sendable {
     /// Whether this window claimed `vscode.window.state.focused` in its latest
     /// snapshot. Live state, not a latch — see `Broker.upfrontWindowId`.
     public var focused: Bool
+    /// The Claude account from the latest snapshot; nil before the first one
+    /// and from an extension older than the field — both mean the default.
+    public var account: AccountRef?
 
     public init(
         windowId: WindowId, host: Host, repo: RepoRef,
         worktrees: [WorktreeRef] = [], sessions: [SessionInfo] = [],
-        focused: Bool = false
+        focused: Bool = false, account: AccountRef? = nil
     ) {
         self.windowId = windowId
         self.host = host
@@ -30,6 +33,7 @@ public struct RegisteredWindow: Sendable {
         self.worktrees = worktrees
         self.sessions = sessions
         self.focused = focused
+        self.account = account
     }
 }
 
@@ -52,6 +56,8 @@ public struct WindowNode: Sendable, Identifiable, Equatable {
     /// get the lighter window-active styling (PLAN.md §3).
     public var isUpfront: Bool
     public var worktrees: [WorktreeNode]
+    /// The Claude account this window runs under; nil means the default.
+    public var account: AccountRef?
 
     /// Heading for the window's group. A window opened ON a worktree is named
     /// for that worktree, so a rename in its Source+ pane renames it here too;
@@ -173,6 +179,31 @@ public enum Aggregator {
         return state(.idle, 0)
     }
 
+    /// The distinct Claude accounts the connected windows run under — the set
+    /// whose plan usage is probed and shown. A window with no account (older
+    /// extension) counts as the default. With no window connected at all this
+    /// is just the default account, which is what the CLI would use anyway.
+    ///
+    /// Ordered default first, then by email, so header rows don't reshuffle as
+    /// windows come and go. An account's email is taken from any window that
+    /// knows it, since one window may report it before another.
+    public static func accountsInUse(windows: [RegisteredWindow]) -> [AccountRef] {
+        var byKey: [String: AccountRef] = [:]
+        for window in windows {
+            let account = window.account ?? .default
+            if let known = byKey[account.key], !known.email.isEmpty { continue }
+            byKey[account.key] = account
+        }
+        if byKey.isEmpty { return [.default] }
+        return byKey.values.sorted { a, b in
+            let aDefault = a.key == AccountRef.defaultKey
+            let bDefault = b.key == AccountRef.defaultKey
+            if aDefault != bDefault { return aDefault }
+            let order = a.email.localizedCaseInsensitiveCompare(b.email)
+            return order == .orderedSame ? a.key < b.key : order == .orderedAscending
+        }
+    }
+
     /// Build the merged window → worktree → session tree for the UI panes.
     /// Sessions are grouped under the worktree whose realpath matches their
     /// `cwd`; a session whose cwd matches no declared worktree gets a synthetic
@@ -218,7 +249,8 @@ public enum Aggregator {
                     repoPath: window.repo.trunkPath,
                     host: window.host,
                     isUpfront: window.windowId == upfront,
-                    worktrees: sorted))
+                    worktrees: sorted,
+                    account: window.account))
         }
         return SessionTree(windows: nodes)
     }
